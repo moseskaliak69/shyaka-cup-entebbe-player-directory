@@ -850,12 +850,61 @@ $('logoutBtn').onclick=async()=>{await db.auth.signOut();$('adminModal').classLi
 function getFixture(n){return fixtures.find(f=>+f.match_no===+n)}
 function syncResultForm(){let f=getFixture($('resultMatch').value);if(!f)return;$('resultStatus').value=f.status||'scheduled';$('homeScore').value=f.home_score??'';$('awayScore').value=f.away_score??'';if($('liveClockAdminState'))$('liveClockAdminState').textContent=clockAdminSummary(f)}
 $('resultMatch').onchange=syncResultForm;
-async function setMatchClock(mode){if(!db)return alert('Supabase is not configured.');let f=getFixture($('resultMatch').value);if(!f)return alert('Select a match.');const now=new Date().toISOString();const elapsed=Math.round(liveElapsedSeconds(f));let payload={updated_at:now};if(mode==='start'){payload={...payload,status:'live',home_score:f.home_score??0,away_score:f.away_score??0,clock_elapsed_seconds:f.clock_period==='not_started'?0:elapsed,clock_started_at:now,clock_running:true,clock_period:f.clock_period==='second_half'?'second_half':'first_half'}}else if(mode==='half'){payload={...payload,status:'live',clock_elapsed_seconds:elapsed,clock_started_at:null,clock_running:false,clock_period:'half_time'}}else if(mode==='resume'){payload={...payload,status:'live',clock_elapsed_seconds:elapsed,clock_started_at:now,clock_running:true,clock_period:'second_half'}}else if(mode==='full'){payload={...payload,status:'completed',clock_elapsed_seconds:elapsed,clock_started_at:null,clock_running:false,clock_period:'full_time'}}let{error}=await db.from('fixtures').update(payload).eq('id',f.id);if(error)return alert(error.message);await loadOnline();syncResultForm();renderLiveScores();renderMatchCentre()}
+async function setMatchClock(mode){if(!db)return alert('Supabase is not configured.');let f=getFixture($('resultMatch').value);if(!f)return alert('Select a match.');const now=new Date().toISOString();const elapsed=Math.round(liveElapsedSeconds(f));let payload={updated_at:now};if(mode==='start'){payload={...payload,status:'live',home_score:f.home_score??0,away_score:f.away_score??0,clock_elapsed_seconds:f.clock_period==='not_started'?0:elapsed,clock_started_at:now,clock_running:true,clock_period:f.clock_period==='second_half'?'second_half':'first_half'}}else if(mode==='half'){payload={...payload,status:'live',clock_elapsed_seconds:elapsed,clock_started_at:null,clock_running:false,clock_period:'half_time'}}else if(mode==='resume'){payload={...payload,status:'live',clock_elapsed_seconds:elapsed,clock_started_at:now,clock_running:true,clock_period:'second_half'}}let{error}=await db.from('fixtures').update(payload).eq('id',f.id);if(error)return alert(error.message);await loadOnline();syncResultForm();renderLiveScores();renderMatchCentre()}
 $('startMatchClock').onclick=()=>setMatchClock('start');
 $('halfTimeClock').onclick=()=>setMatchClock('half');
 $('resumeMatchClock').onclick=()=>setMatchClock('resume');
-$('fullTimeClock').onclick=()=>setMatchClock('full');
-$('saveResult').onclick=async()=>{if(!db)return alert('Supabase is not configured.');let n=+$('resultMatch').value,f=getFixture(n),hs=$('homeScore').value,as=$('awayScore').value,status=$('resultStatus').value;if((status==='completed'||status==='live')&&(hs===''||as===''))return alert('Enter both scores.');let payload={status,home_score:hs===''?null:+hs,away_score:as===''?null:+as,updated_at:new Date().toISOString()};if(status==='live'&&f&&f.status!=='live'){payload.clock_elapsed_seconds=0;payload.clock_started_at=new Date().toISOString();payload.clock_running=true;payload.clock_period='first_half'}if(status==='completed'&&f){payload.clock_elapsed_seconds=Math.round(liveElapsedSeconds(f));payload.clock_started_at=null;payload.clock_running=false;payload.clock_period='full_time'}if(status==='scheduled'){payload.clock_elapsed_seconds=0;payload.clock_started_at=null;payload.clock_running=false;payload.clock_period='not_started'}if(status==='postponed'||status==='cancelled'){payload.clock_elapsed_seconds=f?Math.round(liveElapsedSeconds(f)):0;payload.clock_started_at=null;payload.clock_running=false}let{error}=await db.from('fixtures').update(payload).eq('match_no',n);if(error)return alert(error.message);await loadOnline();alert(status==='live'?'Live score updated and clock is running.':'Result saved.')};
+const resultControls=['resultMatch','resultStatus','homeScore','awayScore','startMatchClock','halfTimeClock','resumeMatchClock','fullTimeClock','saveResult'];
+let finalizingResult=false;
+function readFinalScore(id){
+ const value=$(id).value.trim();
+ const score=Number(value);
+ return value!==''&&Number.isSafeInteger(score)&&score>=0?score:null;
+}
+async function finalizeMatchResult(){
+ if(finalizingResult)return;
+ if(!db)return alert('Supabase is not configured.');
+ const selection=$('resultMatch').value;
+ const fixture=getFixture(selection);
+ if(!fixture?.id)return alert('Select a match that has loaded from the server.');
+ const home=readFinalScore('homeScore'),away=readFinalScore('awayScore');
+ if(home===null||away===null)return alert('Enter both final scores as whole numbers (0 or higher).');
+ const payload={
+  home_score:home,away_score:away,status:'completed',updated_at:new Date().toISOString(),
+  clock_elapsed_seconds:Math.round(liveElapsedSeconds(fixture)),clock_started_at:null,
+  clock_running:false,clock_period:'full_time'
+ };
+ const controls=resultControls.map(id=>$(id));
+ const previous=controls.map(control=>control.disabled);
+ finalizingResult=true;
+ controls.forEach(control=>control.disabled=true);
+ try{
+  const {data,error}=await db.from('fixtures').update(payload).eq('id',fixture.id).select('id').maybeSingle();
+  if(error)throw error;
+  if(!data)throw new Error('No matching fixture was updated. Check your administrator access.');
+  const current=fixtures.find(f=>String(f.id)===String(fixture.id));
+  if(current)Object.assign(current,payload);
+  try{
+   await loadOnline();
+  }catch(error){
+   console.warn('Result saved but the views could not refresh:',error);
+   return alert('Final result saved, but the app could not refresh. Check the score in Results after refreshing.');
+  }finally{
+   if(getFixture(selection)){
+    $('resultMatch').value=selection;
+    syncResultForm();
+   }
+  }
+  alert('Final result saved.');
+ }catch(error){
+  alert('Could not confirm the final result: '+(error?.message||'Connection error.')+' Check your connection and try again.');
+ }finally{
+  finalizingResult=false;
+  controls.forEach((control,i)=>control.disabled=previous[i]);
+ }
+}
+$('fullTimeClock').onclick=finalizeMatchResult;
+$('saveResult').onclick=async()=>{if(!db)return alert('Supabase is not configured.');let n=+$('resultMatch').value,f=getFixture(n),hs=$('homeScore').value,as=$('awayScore').value,status=$('resultStatus').value;if(status==='completed')return finalizeMatchResult();if(status==='live'&&(hs===''||as===''))return alert('Enter both scores.');let payload={status,home_score:hs===''?null:+hs,away_score:as===''?null:+as,updated_at:new Date().toISOString()};if(status==='live'&&f&&f.status!=='live'){payload.clock_elapsed_seconds=0;payload.clock_started_at=new Date().toISOString();payload.clock_running=true;payload.clock_period='first_half'}if(status==='scheduled'){payload.clock_elapsed_seconds=0;payload.clock_started_at=null;payload.clock_running=false;payload.clock_period='not_started'}if(status==='postponed'||status==='cancelled'){payload.clock_elapsed_seconds=f?Math.round(liveElapsedSeconds(f)):0;payload.clock_started_at=null;payload.clock_running=false}let{error}=await db.from('fixtures').update(payload).eq('match_no',n);if(error)return alert(error.message);await loadOnline();alert(status==='live'?'Live score updated and clock is running.':'Result saved.')};
 function syncFixtureForm(){let f=getFixture($('editMatch').value);if(!f)return;$('editDate').value=f.match_date||'';$('editTime').value=f.match_time||'';$('editDivision').value=f.division||'';$('editVenue').value=f.venue||'';$('editHome').value=f.home_team||'';$('editAway').value=f.away_team||'';$('editStage').value=f.stage||''}
 $('editMatch').onchange=syncFixtureForm;
 $('saveFixture').onclick=async()=>{let n=+$('editMatch').value;let payload={match_date:$('editDate').value,match_time:$('editTime').value.trim(),division:$('editDivision').value.trim(),venue:$('editVenue').value.trim(),home_team:$('editHome').value.trim().toUpperCase(),away_team:$('editAway').value.trim().toUpperCase(),stage:$('editStage').value.trim(),updated_at:new Date().toISOString()};if(!payload.match_date||!payload.division||!payload.home_team||!payload.away_team)return alert('Date, division and both teams are required.');let{error}=await db.from('fixtures').update(payload).eq('match_no',n);if(error)return alert(error.message);await loadOnline();alert('Fixture updated.')};
